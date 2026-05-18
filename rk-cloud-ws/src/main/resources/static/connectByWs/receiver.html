@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>WebRTC 视频接收端 (网页B)</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 20px auto;
+            padding: 20px;
+        }
+        textarea {
+            width: 100%;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        pre {
+            background: #f0f0f0;
+            padding: 10px;
+            word-break: break-all;
+            white-space: pre-wrap;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .section {
+            margin: 20px 0;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px 0;
+            cursor: pointer;
+        }
+        #status {
+            font-weight: bold;
+            color: #0066cc;
+        }
+        video {
+            background: #000;
+            border: 2px solid #333;
+        }
+    </style>
+</head>
+<body>
+<h2>网页 B：接收并播放远程视频</h2>
+
+<div class="section">
+    <video id="remoteVideo" width="600" autoplay playsinline controls></video>
+    <p>接收状态：<span id="status">等待网页A的 SDP...</span></p>
+</div>
+
+<div class="section">
+    <h3>步骤 1: 粘贴网页A的 Offer 和 ICE candidates</h3>
+    <label>Offer SDP:</label>
+    <textarea id="sdpInput" placeholder="在此粘贴网页A生成的 Offer SDP" rows="5"></textarea><br>
+
+    <label>ICE Candidates (可选):</label>
+    <textarea id="iceCandidatesInput" placeholder="粘贴网页A的ICE candidates（JSON数组格式）..." rows="5"></textarea><br>
+
+    <button id="acceptOfferBtn">接收 Offer 并生成 Answer</button>
+</div>
+
+<div class="section">
+    <h3>步骤 2: 复制 Answer 和 ICE candidates 给网页A</h3>
+    <div id="answerDisplay"></div>
+    <button id="copyAnswerBtn" style="display:none;">复制 Answer</button>
+
+    <div id="iceDisplay"></div>
+    <button id="copyIceBtn" style="display:none;">复制 ICE Candidates</button>
+</div>
+
+<script>
+    const remoteVideo = document.getElementById('remoteVideo');
+    const statusText = document.getElementById('status');
+    const sdpInput = document.getElementById('sdpInput');
+    const acceptOfferBtn = document.getElementById('acceptOfferBtn');
+    const answerDisplay = document.getElementById('answerDisplay');
+    const copyAnswerBtn = document.getElementById('copyAnswerBtn');
+    const iceCandidatesInput = document.getElementById('iceCandidatesInput');
+    const iceDisplay = document.getElementById('iceDisplay');
+    const copyIceBtn = document.getElementById('copyIceBtn');
+
+    let pc;
+    let iceCandidates = [];
+
+    const rtcConfig = {
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+    };
+    pc = new RTCPeerConnection(rtcConfig);
+
+    // 核心：当接收到网页A传来的远程音视频轨道时
+    pc.ontrack = (event) => {
+        console.log('接收到远程轨道:', {
+            kind: event.track.kind,
+            id: event.track.id,
+            label: event.track.label,
+            enabled: event.track.enabled,
+            muted: event.track.muted,
+            readyState: event.track.readyState,
+            streams: event.streams.length
+        });
+
+        // 监听轨道事件
+        event.track.onmute = () => {
+            console.log('轨道静音:', event.track.kind);
+        };
+
+        event.track.onunmute = () => {
+            console.log('轨道取消静音:', event.track.kind);
+        };
+
+        event.track.onended = () => {
+            console.log('轨道结束:', event.track.kind);
+        };
+
+        if (!remoteVideo.srcObject) {
+            remoteVideo.srcObject = event.streams[0];
+            console.log('已设置视频源，包含轨道:', event.streams[0].getTracks().map(t => t.kind));
+
+            // 确保音频启用
+            remoteVideo.muted = false;
+            remoteVideo.volume = 1.0;
+        } else {
+            // 如果已经有视频流，添加新的轨道
+            const existingStream = remoteVideo.srcObject;
+            const newTrack = event.track;
+
+            // 检查是否已存在该轨道
+            const existingTracks = existingStream.getTracks();
+            const trackExists = existingTracks.some(t => t.id === newTrack.id);
+
+            if (!trackExists) {
+                existingStream.addTrack(newTrack);
+                console.log('已添加额外轨道:', newTrack.kind);
+            }
+        }
+    };
+
+    // 监听 ICE candidates
+    pc.onicecandidate = (e) => {
+        if (e.candidate) {
+            iceCandidates.push(e.candidate);
+            console.log('收集到 ICE candidate:', e.candidate.candidate);
+            updateIceDisplay();
+        } else {
+            console.log('ICE candidate 收集完成');
+            copyIceBtn.style.display = 'inline-block';
+        }
+    };
+
+    // 监听连接状态变化
+    pc.onconnectionstatechange = () => {
+        console.log('连接状态:', pc.connectionState);
+        statusText.innerText = `连接状态: ${pc.connectionState}`;
+
+        if (pc.connectionState === 'connected') {
+            statusText.innerText = '✅ 连接成功！正在接收视频...';
+            statusText.style.color = 'green';
+        } else if (pc.connectionState === 'connecting') {
+            statusText.innerText = '正在建立连接...';
+            statusText.style.color = 'orange';
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+            statusText.innerText = `连接失败: ${pc.connectionState}`;
+            statusText.style.color = 'red';
+        }
+    };
+
+    // 监听 ICE 连接状态
+    pc.oniceconnectionstatechange = () => {
+        console.log('ICE 连接状态:', pc.iceConnectionState);
+    };
+
+    // 更新 ICE display
+    function updateIceDisplay() {
+        iceDisplay.innerHTML = `<p>已收集 ${iceCandidates.length} 个 ICE candidates</p>`;
+    }
+
+    // 复制 Answer
+    copyAnswerBtn.addEventListener('click', () => {
+        const answerText = JSON.stringify(pc.localDescription);
+        navigator.clipboard.writeText(answerText).then(() => {
+            alert('Answer 已复制！');
+        });
+    });
+
+    // 复制 ICE candidates
+    copyIceBtn.addEventListener('click', () => {
+        const iceJson = JSON.stringify(iceCandidates, null, 2);
+        navigator.clipboard.writeText(iceJson).then(() => {
+            alert('ICE candidates 已复制！');
+        }).catch(err => {
+            console.error('复制失败:', err);
+            const pre = document.createElement('pre');
+            pre.textContent = iceJson;
+            iceDisplay.appendChild(pre);
+        });
+    });
+
+    // 接收网页A的 Offer，并回复 Answer
+    acceptOfferBtn.addEventListener('click', async () => {
+        const offerText = sdpInput.value.trim();
+        if (!offerText) {
+            alert('请先粘贴 Offer SDP！');
+            return;
+        }
+
+        try {
+            statusText.innerText = "正在处理 Offer...";
+            statusText.style.color = 'orange';
+
+            const offerSdp = JSON.parse(offerText);
+            console.log('当前信令状态:', pc.signalingState);
+
+            await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+            console.log('已设置 Remote Description');
+
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            console.log('已设置 Local Description');
+
+            statusText.innerText = "已生成 Answer！请复制 Answer 和 ICE candidates 给网页A：";
+            statusText.style.color = 'green';
+
+            // 显示 Answer
+            answerDisplay.innerHTML = '<h4>Answer SDP:</h4>';
+            const pre = document.createElement('pre');
+            pre.textContent = JSON.stringify(pc.localDescription, null, 2);
+            answerDisplay.appendChild(pre);
+            copyAnswerBtn.style.display = 'inline-block';
+
+            // 如果有提供 ICE candidates，添加它们
+            const iceText = iceCandidatesInput.value.trim();
+            if (iceText) {
+                try {
+                    const candidates = JSON.parse(iceText);
+                    for (const candidate of candidates) {
+                        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+                    }
+                    console.log(`已添加 ${candidates.length} 个远程 ICE candidates`);
+                } catch (e) {
+                    console.error('添加 ICE candidates 失败:', e);
+                }
+            }
+        } catch (err) {
+            console.error('处理 Offer 失败:', err);
+            alert('处理 Offer 失败: ' + err.message);
+            statusText.innerText = '处理失败: ' + err.message;
+            statusText.style.color = 'red';
+        }
+    });
+</script>
+</body>
+</html>

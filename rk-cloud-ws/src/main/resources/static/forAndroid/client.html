@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC 手机投屏与反向控制</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #222;
+            color: white;
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            font-size: 24px;
+            margin-bottom: 10px;
+        }
+        .status-bar {
+            margin: 10px 0;
+            padding: 10px 20px;
+            background: #333;
+            border-radius: 5px;
+            text-align: center;
+        }
+        .status-text {
+            font-weight: bold;
+            color: #0f0;
+        }
+        /* 固定 video 尺寸，方便手机端做坐标换算 */
+        video {
+            width: 800px;
+            height: 400px;
+            border: 2px solid #0f0;
+            background: #000;
+            margin-top: 20px;
+            cursor: crosshair;
+        }
+        .controls {
+            margin: 20px 0;
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        button:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+        .info {
+            margin-top: 20px;
+            padding: 15px;
+            background: #333;
+            border-radius: 5px;
+            max-width: 800px;
+        }
+        .info h3 {
+            margin-top: 0;
+            color: #4CAF50;
+        }
+        .log {
+            margin-top: 10px;
+            padding: 10px;
+            background: #111;
+            border-radius: 5px;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 150px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+<h1>📱 WebRTC 手机投屏与反向控制</h1>
+
+<div class="status-bar">
+    连接状态：<span id="statusText" class="status-text">未连接</span>
+</div>
+
+<div class="controls">
+    <button id="connectBtn">连接信令服务器</button>
+    <button id="disconnectBtn" disabled>断开连接</button>
+</div>
+
+<video id="remoteVideo" autoplay playsinline></video>
+
+<div class="info">
+    <h3>使用说明：</h3>
+    <ol>
+        <li>确保手机和电脑在同一局域网内</li>
+        <li>修改代码中的 WebSocket 地址为你的电脑 IP（如 ws://192.168.1.100:8080/signaling）</li>
+        <li>点击"连接信令服务器"按钮</li>
+        <li>等待手机发起 Offer 并自动建立连接</li>
+        <li>在视频上点击或拖动即可反向控制手机</li>
+    </ol>
+    <div class="log" id="logDiv"></div>
+</div>
+
+<script>
+    // ⚠️ 替换成你电脑的局域网 IP
+    const WS_URL = 'ws://localhost:8080/signaling';
+
+    const remoteVideo = document.getElementById('remoteVideo');
+    const statusText = document.getElementById('statusText');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const logDiv = document.getElementById('logDiv');
+
+    let socket;
+    let pc;
+    let isConnected = false;
+
+    const rtcConfig = {
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+    };
+
+    // 日志函数
+    function log(message) {
+        const timestamp = new Date().toLocaleTimeString();
+        const logMessage = `[${timestamp}] ${message}`;
+        console.log(logMessage);
+
+        const p = document.createElement('p');
+        p.textContent = logMessage;
+        p.style.margin = '2px 0';
+        logDiv.appendChild(p);
+        logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    // 更新状态
+    function updateStatus(status, color = '#0f0') {
+        statusText.textContent = status;
+        statusText.style.color = color;
+    }
+
+    // 初始化 PeerConnection
+    function initPC() {
+        if (pc) {
+            pc.close();
+        }
+
+        pc = new RTCPeerConnection(rtcConfig);
+
+        // 监听远端流
+        pc.ontrack = (event) => {
+            log(`接收到远程轨道: ${event.track.kind}`);
+
+            if (!remoteVideo.srcObject) {
+                remoteVideo.srcObject = event.streams[0];
+                log('✅ 已设置视频源');
+                updateStatus('视频连接成功', '#0f0');
+            }
+        };
+
+        // 监听 ICE 候选
+        pc.onicecandidate = (event) => {
+            if (event.candidate && socket && socket.readyState === WebSocket.OPEN) {
+                log('发送 ICE candidate');
+                socket.send(JSON.stringify({
+                    type: 'candidate',
+                    candidate: event.candidate.candidate,
+                    sdpMid: event.candidate.sdpMid,
+                    sdpMLineIndex: event.candidate.sdpMLineIndex
+                }));
+            }
+        };
+
+        // 监听连接状态
+        pc.onconnectionstatechange = () => {
+            log(`WebRTC 连接状态: ${pc.connectionState}`);
+
+            switch(pc.connectionState) {
+                case 'connecting':
+                    updateStatus('正在连接...', '#ffa500');
+                    break;
+                case 'connected':
+                    updateStatus('✅ 连接成功', '#0f0');
+                    break;
+                case 'disconnected':
+                case 'failed':
+                    updateStatus('连接失败', '#f00');
+                    break;
+                case 'closed':
+                    updateStatus('连接已关闭', '#888');
+                    break;
+            }
+        };
+
+        // 监听 ICE 连接状态
+        pc.oniceconnectionstatechange = () => {
+            log(`ICE 连接状态: ${pc.iceConnectionState}`);
+        };
+
+        log('PeerConnection 已初始化');
+    }
+
+    // 连接 WebSocket
+    function connectWebSocket() {
+        try {
+            socket = new WebSocket(WS_URL);
+
+            socket.onopen = () => {
+                log('✅ WebSocket 连接成功');
+                updateStatus('WebSocket 已连接', '#0f0');
+                isConnected = true;
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+
+                // 初始化 PeerConnection
+                initPC();
+            };
+
+            socket.onmessage = async (event) => {
+                try {
+                    const msg = JSON.parse(event.data);
+                    log(`收到消息类型: ${msg.type}`);
+
+                    if (!pc) {
+                        initPC();
+                    }
+
+                    if (msg.type === 'offer') {
+                        // 收到手机的 Offer
+                        log('收到 Offer，正在处理...');
+                        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+                        log('已设置 Remote Description');
+
+                        // 创建 Answer
+                        const answer = await pc.createAnswer();
+                        await pc.setLocalDescription(answer);
+                        log('已创建并设置 Answer');
+
+                        // 发送 Answer 回手机
+                        socket.send(JSON.stringify(answer));
+                        log('已发送 Answer');
+
+                    } else if (msg.type === 'answer') {
+                        // 收到 Answer（如果客户端是发起方）
+                        log('收到 Answer');
+                        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+
+                    } else if (msg.type === 'candidate') {
+                        // 收到 ICE candidate
+                        log('收到 ICE candidate');
+                        try {
+                            await pc.addIceCandidate(new RTCIceCandidate(msg));
+                            log('已添加 ICE candidate');
+                        } catch (e) {
+                            log('添加 ICE candidate 失败: ' + e.message);
+                        }
+                    } else if (msg.type === 'control') {
+                        // 控制指令（如果需要双向控制）
+                        log('收到控制指令');
+                    }
+                } catch (err) {
+                    log('处理消息错误: ' + err.message);
+                    console.error(err);
+                }
+            };
+
+            socket.onerror = (error) => {
+                log('❌ WebSocket 错误');
+                console.error('WebSocket error:', error);
+                updateStatus('连接错误', '#f00');
+            };
+
+            socket.onclose = () => {
+                log('WebSocket 连接关闭');
+                updateStatus('连接已断开', '#888');
+                isConnected = false;
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+
+                if (pc) {
+                    pc.close();
+                    pc = null;
+                }
+            };
+
+        } catch (err) {
+            log('连接失败: ' + err.message);
+            updateStatus('连接失败', '#f00');
+        }
+    }
+
+    // 断开连接
+    function disconnect() {
+        if (socket) {
+            socket.close();
+        }
+        if (pc) {
+            pc.close();
+            pc = null;
+        }
+        remoteVideo.srcObject = null;
+        updateStatus('已断开', '#888');
+    }
+
+    // 捕获鼠标事件并发送给手机
+    function sendControl(action, e) {
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            log('WebSocket 未连接，无法发送控制指令');
+            return;
+        }
+
+        const rect = remoteVideo.getBoundingClientRect();
+        const scaleX = 800 / rect.width;  // 假设手机屏幕宽度为 800
+        const scaleY = 400 / rect.height; // 假设手机屏幕高度为 400
+
+        const x = Math.round((e.clientX - rect.left) * scaleX);
+        const y = Math.round((e.clientY - rect.top) * scaleY);
+
+        const controlMsg = {
+            type: 'control',
+            action: action,
+            x: x,
+            y: y,
+            timestamp: Date.now()
+        };
+
+        socket.send(JSON.stringify(controlMsg));
+        log(`发送控制: ${action} (${x}, ${y})`);
+    }
+
+    // 绑定事件
+    connectBtn.addEventListener('click', connectWebSocket);
+    disconnectBtn.addEventListener('click', disconnect);
+
+    // 鼠标事件
+    remoteVideo.addEventListener('mousedown', e => sendControl('down', e));
+    remoteVideo.addEventListener('mousemove', e => {
+        if (e.buttons === 1) sendControl('move', e);
+    });
+    remoteVideo.addEventListener('mouseup', e => sendControl('up', e));
+
+    // 触摸事件支持（用于触摸屏）
+    remoteVideo.addEventListener('touchstart', e => {
+        e.preventDefault();
+        const touch = e.touches[0];
+        sendControl('down', touch);
+    });
+
+    remoteVideo.addEventListener('touchmove', e => {
+        e.preventDefault();
+        const touch = e.touches[0];
+        sendControl('move', touch);
+    });
+
+    remoteVideo.addEventListener('touchend', e => {
+        e.preventDefault();
+        sendControl('up', e);
+    });
+
+    // 页面加载完成后的提示
+    window.addEventListener('load', () => {
+        log('页面已加载，请点击"连接信令服务器"开始');
+
+        // 检查是否是 localhost，提醒用户修改
+        if (WS_URL.includes('localhost')) {
+            log('⚠️ 警告: 当前使用 localhost，如果是从其他设备访问，请修改为电脑的局域网 IP');
+        }
+    });
+</script>
+</body>
+</html>
