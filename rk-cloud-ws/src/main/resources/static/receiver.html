@@ -96,16 +96,50 @@
 
     // 核心：当接收到网页A传来的远程音视频轨道时
     pc.ontrack = (event) => {
-        console.log('接收到远程轨道:', event.track.kind, event.track.id);
+        console.log('接收到远程轨道:', {
+            kind: event.track.kind,
+            id: event.track.id,
+            label: event.track.label,
+            enabled: event.track.enabled,
+            muted: event.track.muted,
+            readyState: event.track.readyState,
+            streams: event.streams.length
+        });
 
-        if (!remoteVideo.srcObject) {
-            remoteVideo.srcObject = event.streams[0];
-            console.log('已设置视频源');
-        }
+        // 监听轨道事件
+        event.track.onmute = () => {
+            console.log('轨道静音:', event.track.kind);
+        };
+
+        event.track.onunmute = () => {
+            console.log('轨道取消静音:', event.track.kind);
+        };
 
         event.track.onended = () => {
             console.log('轨道结束:', event.track.kind);
         };
+
+        if (!remoteVideo.srcObject) {
+            remoteVideo.srcObject = event.streams[0];
+            console.log('已设置视频源，包含轨道:', event.streams[0].getTracks().map(t => t.kind));
+
+            // 确保音频启用
+            remoteVideo.muted = false;
+            remoteVideo.volume = 1.0;
+        } else {
+            // 如果已经有视频流，添加新的轨道
+            const existingStream = remoteVideo.srcObject;
+            const newTrack = event.track;
+
+            // 检查是否已存在该轨道
+            const existingTracks = existingStream.getTracks();
+            const trackExists = existingTracks.some(t => t.id === newTrack.id);
+
+            if (!trackExists) {
+                existingStream.addTrack(newTrack);
+                console.log('已添加额外轨道:', newTrack.kind);
+            }
+        }
     };
 
     // 监听 ICE candidates

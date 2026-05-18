@@ -164,15 +164,68 @@
             await localVideo.play();
             statusText.innerText = "视频已播放，正在创建 WebRTC 连接...";
 
+            // 等待一小段时间确保轨道完全初始化
+            await new Promise(resolve => setTimeout(resolve, 500));
+
             // 核心：捕获 video 标签的音视频轨道
             const stream = localVideo.captureStream ? localVideo.captureStream() : localVideo.mozCaptureStream();
             console.log('捕获到的轨道数:', stream.getTracks().length);
 
-            // 把捕获到的音视频轨道添加到 WebRTC 连接中
+            // 详细列出所有轨道信息
             stream.getTracks().forEach(track => {
-                pc.addTrack(track, stream);
-                console.log('已添加轨道:', track.kind, track.label, track.enabled);
+                console.log('轨道信息:', {
+                    kind: track.kind,
+                    label: track.label,
+                    enabled: track.enabled,
+                    muted: track.muted,
+                    readyState: track.readyState,
+                    id: track.id
+                });
             });
+
+            // 配置 RTC RtpSender 参数以优化音频传输
+            stream.getTracks().forEach(async (track) => {
+                const sender = pc.addTrack(track, stream);
+                console.log('已添加轨道:', track.kind, 'sender:', sender);
+
+                // 如果是音频轨道，设置编码参数
+                if (track.kind === 'audio' && sender.getParameters) {
+                    const params = sender.getParameters();
+                    console.log('音频编码参数:', params);
+                }
+
+                // 监听轨道状态
+                track.onended = () => {
+                    console.log('轨道已结束:', track.kind);
+                };
+            });
+
+            // 检查是否有音频轨道
+            const audioTracks = stream.getAudioTracks();
+            const videoTracks = stream.getVideoTracks();
+
+            console.log(`捕获到 ${videoTracks.length} 个视频轨道, ${audioTracks.length} 个音频轨道`);
+
+            if (audioTracks.length === 0) {
+                console.warn('⚠️ 未捕获到音频轨道');
+                statusText.innerText = "警告: 未检测到音频轨道（可能是浏览器限制），仅传输视频";
+
+                // 提示用户可能的解决方案
+                const warningDiv = document.createElement('div');
+                warningDiv.style.color = 'orange';
+                warningDiv.style.marginTop = '10px';
+                warningDiv.innerHTML = `
+                    <strong>音频未捕获的可能原因：</strong><br>
+                    1. 视频文件本身没有音频轨道<br>
+                    2. 浏览器安全策略限制<br>
+                    3. 视频格式不支持<br>
+                    <strong>建议：</strong>尝试使用 MP4 格式的视频文件
+                `;
+                document.querySelector('.section').appendChild(warningDiv);
+            } else {
+                console.log('✅ 已捕获到音频轨道:', audioTracks[0].label);
+                statusText.innerText = "视频和音频已准备，正在创建 WebRTC 连接...";
+            }
 
             // 3. 创建 Offer
             const offer = await pc.createOffer({
