@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>WebRTC 手机投屏与反向控制</title>
+    <style>
+        body { display: flex; flex-direction: column; align-items: center; background: #222; color: white; }
+        /* 固定 video 尺寸，方便手机端做坐标换算 */
+        video { width: 800px; height: 400px; border: 2px solid #0f0; background: #000; margin-top: 20px; cursor: crosshair;}
+    </style>
+</head>
+<body>
+<h1>WebRTC 手机投屏与反向控制</h1>
+<video id="remoteVideo" autoplay playsinline></video>
+
+<script>
+    // ⚠️ 替换成你电脑的局域网 IP
+    const socket = new WebSocket('ws://localhost:8080/signaling');
+    const remoteVideo = document.getElementById('remoteVideo');
+    let pc;
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+    // 初始化 PeerConnection 并监听远端流
+    function initPC() {
+        if (pc) return;
+        pc = new RTCPeerConnection(rtcConfig);
+        pc.ontrack = event => { remoteVideo.srcObject = event.streams; };
+    }
+
+    socket.onmessage = async (event) => {
+        const msg = JSON.parse(event.data);
+        initPC();
+
+        if (msg.type === 'offer') {
+            await pc.setRemoteDescription(new RTCSessionDescription(msg));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.send(JSON.stringify(answer));
+        } else if (msg.type === 'candidate') {
+            await pc.addIceCandidate(new RTCIceCandidate(msg));
+        }
+    };
+
+    // 捕获鼠标事件并发送给手机
+    function sendControl(action, e) {
+        const rect = remoteVideo.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        socket.send(JSON.stringify({ type: 'control', action, x, y }));
+    }
+
+    remoteVideo.addEventListener('mousedown', e => sendControl('down', e));
+    remoteVideo.addEventListener('mousemove', e => { if (e.buttons === 1) sendControl('move', e); });
+    remoteVideo.addEventListener('mouseup', e => sendControl('up', e));
+</script>
+</body>
+</html>
