@@ -26,9 +26,9 @@ public class SignalingHandler extends TextWebSocketHandler {
     @Override
     protected void handleTextMessage(@NonNull WebSocketSession session, @NonNull TextMessage message) throws Exception {
         String payload = message.getPayload();
-        Map<String, Object> jsonMsg = JsonUtils.toMap(payload);
-        String type = (String) jsonMsg.get("type"); // offer, answer, candidate, control
-        log.info("收到 [{}] 消息，转发给其他设备...", type);
+        // Map<String, Object> jsonMsg = JsonUtils.toMap(payload);
+        // String type = (String) jsonMsg.get("type"); // offer, answer, candidate, control
+        log.info("收到消息，转发给其他设备, {}", payload);
 
         // 广播给除了自己以外的所有设备（手机和网页）
         for (WebSocketSession targetSession : sessions.values()) {

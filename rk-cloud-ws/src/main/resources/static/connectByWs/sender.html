@@ -2,26 +2,13 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>WebRTC 视频推流端 (网页A)</title>
+    <title>WebRTC 视频推流端 (网页A) - WebSocket 自动连接</title>
     <style>
         body {
             font-family: Arial, sans-serif;
             max-width: 800px;
             margin: 20px auto;
             padding: 20px;
-        }
-        textarea {
-            width: 100%;
-            font-family: monospace;
-            font-size: 12px;
-        }
-        pre {
-            background: #f0f0f0;
-            padding: 10px;
-            word-break: break-all;
-            white-space: pre-wrap;
-            max-height: 200px;
-            overflow-y: auto;
         }
         .section {
             margin: 20px 0;
@@ -33,123 +20,267 @@
             padding: 10px 20px;
             margin: 5px 0;
             cursor: pointer;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        button:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+        button.disconnect {
+            background: #f44336;
+        }
+        button.disconnect:hover {
+            background: #da190b;
         }
         #status {
             font-weight: bold;
             color: #0066cc;
         }
+        .log {
+            margin-top: 10px;
+            padding: 10px;
+            background: #f5f5f5;
+            border-radius: 5px;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        video {
+            width: 100%;
+            max-width: 600px;
+            border: 2px solid #333;
+        }
     </style>
 </head>
 <body>
-<h2>网页 A：选择本地视频并推流</h2>
+<h2>📹 网页 A：选择本地视频并推流（WebSocket 自动连接）</h2>
 
 <div class="section">
-    <input type="file" id="videoFile" accept="video/*"><br><br>
-    <video id="localVideo" width="400" controls muted playsinline></video>
-    <p>推流状态：<span id="status">等待选择视频...</span></p>
+    <h3>WebSocket 连接</h3>
+    <button id="connectBtn">连接信令服务器</button>
+    <button id="disconnectBtn" class="disconnect" disabled>断开连接</button>
+    <p>状态：<span id="wsStatus">未连接</span></p>
 </div>
 
 <div class="section">
-    <h3>步骤 1: 复制 Offer 给网页B</h3>
-    <div id="offerDisplay"></div>
+    <input type="file" id="videoFile" accept="video/*" disabled><br><br>
+    <video id="localVideo" controls muted playsinline></video>
+    <p>推流状态：<span id="status">请先连接信令服务器...</span></p>
 </div>
 
 <div class="section">
-    <h3>步骤 2: 粘贴网页B的 Answer 和 ICE candidates</h3>
-    <label>Answer SDP:</label>
-    <textarea id="answerInput" placeholder="粘贴网页B的Answer SDP到这里..." rows="5"></textarea><br>
-
-    <label>ICE Candidates (可选，如果网页B有提供):</label>
-    <textarea id="iceCandidatesInput" placeholder="粘贴网页B的ICE candidates（JSON数组格式）..." rows="5"></textarea><br>
-
-    <button id="setAnswerBtn">设置 Answer</button>
-</div>
-
-<div class="section">
-    <h3>我的 ICE Candidates (发送给网页B)</h3>
-    <button id="copyIceBtn" style="display:none;">复制 ICE Candidates</button>
-    <div id="iceDisplay"></div>
+    <h3>连接日志</h3>
+    <div class="log" id="logDiv"></div>
 </div>
 
 <script>
+    const WS_URL = 'ws://localhost:8080/signaling';
+
     const localVideo = document.getElementById('localVideo');
     const statusText = document.getElementById('status');
-    const answerInput = document.getElementById('answerInput');
-    const setAnswerBtn = document.getElementById('setAnswerBtn');
-    const offerDisplay = document.getElementById('offerDisplay');
-    const iceCandidatesInput = document.getElementById('iceCandidatesInput');
-    const copyIceBtn = document.getElementById('copyIceBtn');
-    const iceDisplay = document.getElementById('iceDisplay');
+    const wsStatus = document.getElementById('wsStatus');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const videoFile = document.getElementById('videoFile');
+    const logDiv = document.getElementById('logDiv');
 
+    let socket;
     let pc;
     let iceCandidates = [];
-    let isAnswerSet = false;
+    let isWebSocketConnected = false;
+    let isVideoLoaded = false;
 
-    // 1. 初始化 PeerConnection
+    // 日志函数
+    function log(message) {
+        const timestamp = new Date().toLocaleTimeString();
+        const logMessage = `[${timestamp}] ${message}`;
+        console.log(logMessage);
+
+        const p = document.createElement('p');
+        p.textContent = logMessage;
+        p.style.margin = '2px 0';
+        logDiv.appendChild(p);
+        logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    // RTC 配置
     const rtcConfig = {
         iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' }
         ]
     };
-    pc = new RTCPeerConnection(rtcConfig);
 
-    // 收集 ICE candidates
-    pc.onicecandidate = (e) => {
-        if (e.candidate) {
-            iceCandidates.push(e.candidate);
-            console.log('收集到 ICE candidate:', e.candidate.candidate);
-            updateIceDisplay();
-        } else {
-            console.log('ICE candidate 收集完成');
-            copyIceBtn.style.display = 'inline-block';
+    // 初始化 PeerConnection
+    function initPC() {
+        if (pc) {
+            pc.close();
         }
-    };
 
-    // 监听连接状态变化
-    pc.onconnectionstatechange = () => {
-        console.log('连接状态:', pc.connectionState);
-        statusText.innerText = `连接状态: ${pc.connectionState}`;
+        pc = new RTCPeerConnection(rtcConfig);
+        iceCandidates = [];
 
-        if (pc.connectionState === 'connected') {
-            statusText.innerText = '✅ 连接成功！视频正在传输...';
-            statusText.style.color = 'green';
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            statusText.style.color = 'red';
-        }
-    };
+        // 收集 ICE candidates
+        pc.onicecandidate = (e) => {
+            if (e.candidate && socket && socket.readyState === WebSocket.OPEN) {
+                log('发送 ICE candidate');
+                socket.send(JSON.stringify({
+                    type: 'candidate',
+                    candidate: e.candidate.candidate,
+                    sdpMid: e.candidate.sdpMid,
+                    sdpMLineIndex: e.candidate.sdpMLineIndex
+                }));
+            }
+        };
 
-    // 监听 ICE 连接状态
-    pc.oniceconnectionstatechange = () => {
-        console.log('ICE 连接状态:', pc.iceConnectionState);
-    };
+        // 监听连接状态变化
+        pc.onconnectionstatechange = () => {
+            log(`WebRTC 连接状态: ${pc.connectionState}`);
 
-    // 更新 ICE candidates 显示
-    function updateIceDisplay() {
-        iceDisplay.innerHTML = `<p>已收集 ${iceCandidates.length} 个 ICE candidates</p>`;
+            if (pc.connectionState === 'connected') {
+                statusText.innerText = '✅ 连接成功！视频正在传输...';
+                statusText.style.color = 'green';
+            } else if (pc.connectionState === 'connecting') {
+                statusText.innerText = '正在建立 WebRTC 连接...';
+                statusText.style.color = 'orange';
+            } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+                statusText.innerText = `连接失败: ${pc.connectionState}`;
+                statusText.style.color = 'red';
+            }
+        };
+
+        // 监听 ICE 连接状态
+        pc.oniceconnectionstatechange = () => {
+            log(`ICE 连接状态: ${pc.iceConnectionState}`);
+        };
+
+        log('PeerConnection 已初始化');
     }
 
-    // 复制 ICE candidates
-    copyIceBtn.addEventListener('click', () => {
-        const iceJson = JSON.stringify(iceCandidates, null, 2);
-        navigator.clipboard.writeText(iceJson).then(() => {
-            alert('ICE candidates 已复制到剪贴板！');
-        }).catch(err => {
-            console.error('复制失败:', err);
-            // 降级方案：选中内容
-            const pre = document.createElement('pre');
-            pre.textContent = iceJson;
-            iceDisplay.appendChild(pre);
-        });
-    });
+    // 连接 WebSocket
+    function connectWebSocket() {
+        try {
+            socket = new WebSocket(WS_URL);
 
-    // 2. 监听用户选择本地视频文件
-    document.getElementById('videoFile').addEventListener('change', async (e) => {
+            socket.onopen = () => {
+                log('✅ WebSocket 连接成功');
+                wsStatus.innerText = '已连接';
+                wsStatus.style.color = 'green';
+                isWebSocketConnected = true;
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                videoFile.disabled = false;
+
+                // 初始化 PeerConnection
+                initPC();
+
+                statusText.innerText = '已连接，请选择视频文件';
+            };
+
+            socket.onmessage = async (event) => {
+                try {
+                    const msg = JSON.parse(event.data);
+                    log(`收到消息类型: ${msg.type}`);
+
+                    if (!pc) {
+                        initPC();
+                    }
+
+                    if (msg.type === 'answer') {
+                        // 收到 Answer
+                        log('收到 Answer，正在设置...');
+
+                        if (pc.signalingState !== 'have-local-offer') {
+                            throw new Error(`当前状态为 ${pc.signalingState}，无法设置 Answer`);
+                        }
+
+                        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+                        log('✅ Answer 已设置');
+                        statusText.innerText = 'Answer 已设置，等待连接建立...';
+
+                    } else if (msg.type === 'candidate') {
+                        // 收到 ICE candidate
+                        log('收到 ICE candidate');
+                        try {
+                            await pc.addIceCandidate(new RTCIceCandidate(msg));
+                        } catch (e) {
+                            log('添加 ICE candidate 失败: ' + e.message);
+                        }
+                    }
+                } catch (err) {
+                    log('处理消息错误: ' + err.message);
+                    console.error(err);
+                }
+            };
+
+            socket.onerror = (error) => {
+                log('❌ WebSocket 错误');
+                console.error('WebSocket error:', error);
+                wsStatus.innerText = '连接错误';
+                wsStatus.style.color = 'red';
+            };
+
+            socket.onclose = () => {
+                log('WebSocket 连接关闭');
+                wsStatus.innerText = '已断开';
+                wsStatus.style.color = '#888';
+                isWebSocketConnected = false;
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                videoFile.disabled = true;
+
+                if (pc) {
+                    pc.close();
+                    pc = null;
+                }
+
+                statusText.innerText = '连接已断开，请重新连接';
+            };
+
+        } catch (err) {
+            log('连接失败: ' + err.message);
+            wsStatus.innerText = '连接失败';
+            wsStatus.style.color = 'red';
+        }
+    }
+
+    // 断开连接
+    function disconnect() {
+        if (socket) {
+            socket.close();
+        }
+        if (pc) {
+            pc.close();
+            pc = null;
+        }
+        localVideo.src = '';
+        videoFile.value = '';
+        isVideoLoaded = false;
+        wsStatus.innerText = '已断开';
+        wsStatus.style.color = '#888';
+        statusText.innerText = '已断开连接';
+    }
+
+    // 监听用户选择本地视频文件
+    videoFile.addEventListener('change', async (e) => {
         const file = e.target.files[0];
         if (!file) return;
 
+        if (!isWebSocketConnected) {
+            alert('请先连接信令服务器！');
+            return;
+        }
+
         try {
             statusText.innerText = "正在加载视频...";
+            log('正在加载视频文件...');
 
             // 将本地视频文件转为 URL 并在 video 标签播放
             localVideo.src = URL.createObjectURL(file);
@@ -158,145 +289,69 @@
             await new Promise((resolve, reject) => {
                 localVideo.onloadedmetadata = resolve;
                 localVideo.onerror = reject;
-                setTimeout(reject, 10000); // 10秒超时
+                setTimeout(reject, 10000);
             });
 
             await localVideo.play();
+            log('视频已播放');
             statusText.innerText = "视频已播放，正在创建 WebRTC 连接...";
 
             // 等待一小段时间确保轨道完全初始化
             await new Promise(resolve => setTimeout(resolve, 500));
 
-            // 核心：捕获 video 标签的音视频轨道
+            // 捕获 video 标签的音视频轨道
             const stream = localVideo.captureStream ? localVideo.captureStream() : localVideo.mozCaptureStream();
-            console.log('捕获到的轨道数:', stream.getTracks().length);
+            log(`捕获到 ${stream.getTracks().length} 个轨道`);
 
-            // 详细列出所有轨道信息
+            // 把捕获到的音视频轨道添加到 WebRTC 连接中
             stream.getTracks().forEach(track => {
-                console.log('轨道信息:', {
-                    kind: track.kind,
-                    label: track.label,
-                    enabled: track.enabled,
-                    muted: track.muted,
-                    readyState: track.readyState,
-                    id: track.id
-                });
+                pc.addTrack(track, stream);
+                log(`已添加轨道: ${track.kind}`);
             });
 
-            // 配置 RTC RtpSender 参数以优化音频传输
-            stream.getTracks().forEach(async (track) => {
-                const sender = pc.addTrack(track, stream);
-                console.log('已添加轨道:', track.kind, 'sender:', sender);
-
-                // 如果是音频轨道，设置编码参数
-                if (track.kind === 'audio' && sender.getParameters) {
-                    const params = sender.getParameters();
-                    console.log('音频编码参数:', params);
-                }
-
-                // 监听轨道状态
-                track.onended = () => {
-                    console.log('轨道已结束:', track.kind);
-                };
-            });
-
-            // 检查是否有音频轨道
+            // 检查轨道情况
             const audioTracks = stream.getAudioTracks();
             const videoTracks = stream.getVideoTracks();
 
-            console.log(`捕获到 ${videoTracks.length} 个视频轨道, ${audioTracks.length} 个音频轨道`);
-
             if (audioTracks.length === 0) {
-                console.warn('⚠️ 未捕获到音频轨道');
-                statusText.innerText = "警告: 未检测到音频轨道（可能是浏览器限制），仅传输视频";
-
-                // 提示用户可能的解决方案
-                const warningDiv = document.createElement('div');
-                warningDiv.style.color = 'orange';
-                warningDiv.style.marginTop = '10px';
-                warningDiv.innerHTML = `
-                    <strong>音频未捕获的可能原因：</strong><br>
-                    1. 视频文件本身没有音频轨道<br>
-                    2. 浏览器安全策略限制<br>
-                    3. 视频格式不支持<br>
-                    <strong>建议：</strong>尝试使用 MP4 格式的视频文件
-                `;
-                document.querySelector('.section').appendChild(warningDiv);
+                log('⚠️ 未捕获到音频轨道，仅传输视频');
             } else {
-                console.log('✅ 已捕获到音频轨道:', audioTracks[0].label);
-                statusText.innerText = "视频和音频已准备，正在创建 WebRTC 连接...";
+                log('✅ 已捕获到音频轨道');
             }
 
-            // 3. 创建 Offer
+            // 创建 Offer
             const offer = await pc.createOffer({
                 offerToReceiveAudio: false,
                 offerToReceiveVideo: false
             });
             await pc.setLocalDescription(offer);
 
-            statusText.innerText = "已创建 Offer！请复制下面的 SDP 给网页B：";
+            log('Offer 已创建，正在发送给接收端...');
 
-            // 显示 Offer
-            offerDisplay.innerHTML = '';
-            const pre = document.createElement('pre');
-            pre.textContent = JSON.stringify(pc.localDescription, null, 2);
-            offerDisplay.appendChild(pre);
+            // 通过 WebSocket 发送 Offer
+            socket.send(JSON.stringify(offer));
 
-            const copyBtn = document.createElement('button');
-            copyBtn.textContent = '复制 Offer';
-            copyBtn.onclick = () => {
-                navigator.clipboard.writeText(JSON.stringify(pc.localDescription)).then(() => {
-                    alert('Offer 已复制！');
-                });
-            };
-            offerDisplay.appendChild(copyBtn);
+            statusText.innerText = "Offer 已发送，等待接收端响应...";
+            log('✅ Offer 已通过 WebSocket 发送');
 
-            console.log('Offer 已创建，当前信令状态:', pc.signalingState);
         } catch (err) {
             console.error('处理视频失败:', err);
             statusText.innerText = "处理视频失败: " + err.message;
             statusText.style.color = 'red';
+            log('❌ 处理视频失败: ' + err.message);
         }
     });
 
-    // 4. 设置 Answer SDP 和 ICE candidates
-    setAnswerBtn.addEventListener('click', async () => {
-        const answerText = answerInput.value.trim();
-        if (!answerText) {
-            alert('请先粘贴 Answer SDP！');
-            return;
-        }
+    // 绑定事件
+    connectBtn.addEventListener('click', connectWebSocket);
+    disconnectBtn.addEventListener('click', disconnect);
 
-        try {
-            console.log('当前信令状态:', pc.signalingState);
+    // 页面加载提示
+    window.addEventListener('load', () => {
+        log('页面已加载，请点击"连接信令服务器"开始');
 
-            if (pc.signalingState !== 'have-local-offer') {
-                throw new Error(`当前状态为 ${pc.signalingState}，无法设置 Answer`);
-            }
-
-            const answer = JSON.parse(answerText);
-            await pc.setRemoteDescription(new RTCSessionDescription(answer));
-            isAnswerSet = true;
-
-            statusText.innerText = "Answer 已设置！等待 ICE 连接...";
-            console.log('Answer 已设置，当前信令状态:', pc.signalingState);
-
-            // 如果有提供 ICE candidates，添加它们
-            const iceText = iceCandidatesInput.value.trim();
-            if (iceText) {
-                try {
-                    const candidates = JSON.parse(iceText);
-                    for (const candidate of candidates) {
-                        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-                    }
-                    console.log(`已添加 ${candidates.length} 个远程 ICE candidates`);
-                } catch (e) {
-                    console.error('添加 ICE candidates 失败:', e);
-                }
-            }
-        } catch (err) {
-            console.error('设置 Answer 失败:', err);
-            alert('设置 Answer 失败: ' + err.message);
+        if (WS_URL.includes('localhost')) {
+            log('⚠️ 提示: 如需从其他设备访问，请修改 WS_URL 为电脑的局域网 IP');
         }
     });
 </script>
