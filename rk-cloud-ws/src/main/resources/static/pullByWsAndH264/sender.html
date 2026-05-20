@@ -64,9 +64,11 @@
 
 <div class="section">
     <h3>WebSocket 连接</h3>
+    <label>房间ID: <input type="text" id="roomId" placeholder="例如: room1" value="room1"></label><br><br>
     <button id="connectBtn">连接信令服务器</button>
     <button id="disconnectBtn" class="disconnect" disabled>断开连接</button>
     <p>状态：<span id="wsStatus">未连接</span></p>
+    <p>会话ID: <span id="sessionId">-</span></p>
 </div>
 
 <div class="section">
@@ -90,6 +92,8 @@
     const disconnectBtn = document.getElementById('disconnectBtn');
     const videoFile = document.getElementById('videoFile');
     const logDiv = document.getElementById('logDiv');
+    const roomIdInput = document.getElementById('roomId');
+    const sessionIdSpan = document.getElementById('sessionId');
 
     let socket;
     let pc;
@@ -97,6 +101,8 @@
     let isWebSocketConnected = false;
     let isVideoLoaded = false;
     let localStream = null;
+    let currentRoomId = null;
+    let mySessionId = null;
 
     // 日志函数
     function log(message) {
@@ -171,6 +177,12 @@
 
     // 连接 WebSocket
     function connectWebSocket() {
+        const roomId = roomIdInput.value.trim();
+        if (!roomId) {
+            alert('请输入房间ID！');
+            return;
+        }
+
         try {
             socket = new WebSocket(WS_URL);
 
@@ -182,17 +194,49 @@
                 connectBtn.disabled = true;
                 disconnectBtn.disabled = false;
                 videoFile.disabled = false;
+                roomIdInput.disabled = true;
 
                 // 初始化 PeerConnection
                 initPC();
 
-                statusText.innerText = '已连接，请选择视频文件';
+                // 发送加入房间请求
+                const joinMsg = {
+                    type: 'join',
+                    roomId: roomId
+                };
+                socket.send(JSON.stringify(joinMsg));
+
+                currentRoomId = roomId;
+                statusText.innerText = `正在加入房间 ${roomId}...`;
             };
 
             socket.onmessage = async (event) => {
                 try {
                     const msg = JSON.parse(event.data);
                     log(`收到消息类型: ${msg.type}`);
+
+                    // 处理加入房间确认
+                    if (msg.type === 'joined') {
+                        mySessionId = msg.sessionId;
+                        sessionIdSpan.innerText = mySessionId;
+                        log(`✅ 已加入房间 ${msg.roomId}，会话ID: ${mySessionId}`);
+                        statusText.innerText = `已加入房间 ${msg.roomId}，请选择视频文件`;
+                        return;
+                    }
+
+                    // 处理对端离开
+                    if (msg.type === 'peerLeft') {
+                        log(`⚠️ 对端 ${msg.sessionId} 已离开房间`);
+                        statusText.innerText = '对端已离开，请等待新的接收端';
+
+                        // 关闭当前的 PeerConnection
+                        if (pc) {
+                            pc.close();
+                            pc = null;
+                            initPC();
+                        }
+                        return;
+                    }
 
                     if (!pc) {
                         initPC();
@@ -219,7 +263,11 @@
                         log('✅ Answer 已创建（优先使用 H.264）');
 
                         // 通过 WebSocket 发送 Answer
-                        socket.send(JSON.stringify(modifiedAnswer));
+                        const answerMsg = {
+                            ...modifiedAnswer,
+                            roomId: currentRoomId
+                        };
+                        socket.send(JSON.stringify(answerMsg));
                         log('✅ Answer 已发送给接收端');
 
                         statusText.innerText = 'Answer 已发送，等待连接建立...';
@@ -276,6 +324,15 @@
 
     // 断开连接
     function disconnect() {
+        // 发送离开房间消息
+        if (socket && currentRoomId) {
+            const leaveMsg = {
+                type: 'leave',
+                roomId: currentRoomId
+            };
+            socket.send(JSON.stringify(leaveMsg));
+        }
+
         if (socket) {
             socket.close();
         }
@@ -286,9 +343,16 @@
         localVideo.src = '';
         videoFile.value = '';
         isVideoLoaded = false;
+        currentRoomId = null;
+        mySessionId = null;
+        sessionIdSpan.innerText = '-';
         wsStatus.innerText = '已断开';
         wsStatus.style.color = '#888';
         statusText.innerText = '已断开连接';
+        roomIdInput.disabled = false;
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        videoFile.disabled = true;
     }
 
     // 监听用户选择本地视频文件
@@ -317,7 +381,7 @@
 
             await localVideo.play();
             log('视频已播放');
-            statusText.innerText = "视频已加载，等待接收端拉流请求...";
+            statusText.innerText = `视频已加载，等待接收端拉流请求...（房间: ${currentRoomId}）`;
             isVideoLoaded = true;
 
             // 等待一小段时间确保轨道完全初始化
@@ -345,7 +409,7 @@
                 log('✅ 已捕获到音频轨道');
             }
 
-            log('✅ 视频已准备就绪，等待接收端发起拉流请求（H.264 硬件编码）');
+            log(`✅ 视频已准备就绪，等待接收端发起拉流请求（房间: ${currentRoomId}，H.264 硬件编码）`);
 
         } catch (err) {
             console.error('处理视频失败:', err);

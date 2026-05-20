@@ -88,12 +88,18 @@ public final class JsonUtils {
 	}
 
 	/**
-	 * 将对象转成json字符串
+	 * 将对象转成json字符串（别名方法）
 	 * @param param 转换的源对象
-	 * @return 转换后的map
+	 * @return 转换后的字符串
 	 */
-	public static Map<String, Object> toMap(Object param) {
-		String jsonString = JSON.toJSONString(param);
+	public static String toJson(Object param) {
+		return JSON.toJSONString(param);
+	}
+
+	/**
+	 * 将对象转成json字符串
+	 */
+	public static Map<String, Object> toMap(String jsonString) {
 		return JSON.parseObject(jsonString, new TypeReference<Map<String, Object>>() {});
 	}
 
