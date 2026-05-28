@@ -51,4 +51,27 @@
 
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <!-- 建议显式指定版本号，需与你的 spring-boot-starter-parent 版本保持一致 -->
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <!-- repackage 是关键，它会把依赖重新打包进最终的 JAR -->
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <!-- 明确指定你的项目启动类（包含 main 方法的类） -->
+                    <mainClass>com.rk.cloud.ws.WsApplication</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>
