@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>WebRTC 视频发送端 (网页A) - H.264 硬件编解码</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 20px auto;
+            padding: 20px;
+        }
+        .section {
+            margin: 20px 0;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px 0;
+            cursor: pointer;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        button:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+        button.disconnect {
+            background: #f44336;
+        }
+        button.disconnect:hover {
+            background: #da190b;
+        }
+        #status {
+            font-weight: bold;
+            color: #0066cc;
+        }
+        .log {
+            margin-top: 10px;
+            padding: 10px;
+            background: #f5f5f5;
+            border-radius: 5px;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        video {
+            width: 100%;
+            max-width: 600px;
+            border: 2px solid #333;
+        }
+    </style>
+</head>
+<body>
+<h2>📹 网页 A：选择本地视频并等待拉流请求（H.264 硬件编解码）</h2>
+
+<div class="section">
+    <h3>WebSocket 连接</h3>
+    <label>房间ID: <input type="text" id="roomId" placeholder="例如: room1" value="room1"></label><br><br>
+    <button id="connectBtn">连接信令服务器</button>
+    <button id="disconnectBtn" class="disconnect" disabled>断开连接</button>
+    <p>状态：<span id="wsStatus">未连接</span></p>
+    <p>会话ID: <span id="sessionId">-</span></p>
+</div>
+
+<div class="section">
+    <input type="file" id="videoFile" accept="video/*" disabled><br><br>
+    <video id="localVideo" controls muted playsinline></video>
+    <p>状态：<span id="status">请先连接信令服务器...</span></p>
+</div>
+
+<div class="section">
+    <h3>连接日志</h3>
+    <div class="log" id="logDiv"></div>
+</div>
+
+<script>
+    const WS_URL = 'ws://localhost:8080/signaling';
+
+    const localVideo = document.getElementById('localVideo');
+    const statusText = document.getElementById('status');
+    const wsStatus = document.getElementById('wsStatus');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const videoFile = document.getElementById('videoFile');
+    const logDiv = document.getElementById('logDiv');
+    const roomIdInput = document.getElementById('roomId');
+    const sessionIdSpan = document.getElementById('sessionId');
+
+    let socket;
+    let pc;
+    let iceCandidates = [];
+    let isWebSocketConnected = false;
+    let isVideoLoaded = false;
+    let localStream = null;
+    let currentRoomId = null;
+    let mySessionId = null;
+
+    // 日志函数
+    function log(message) {
+        const timestamp = new Date().toLocaleTimeString();
+        const logMessage = `[${timestamp}] ${message}`;
+        console.log(logMessage);
+
+        const p = document.createElement('p');
+        p.textContent = logMessage;
+        p.style.margin = '2px 0';
+        logDiv.appendChild(p);
+        logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    // RTC 配置 - 启用硬件加速 + Coturn 中继
+    const rtcConfig = {
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+            {
+                urls: 'turn:39.108.49.181:3478',
+                username: 'user123',
+                credential: 'pass456'
+            },
+            {
+                urls: 'turn:39.108.49.181:5349',
+                username: 'user123',
+                credential: 'pass456',
+                transport: 'tcp'
+            }
+        ],
+        encodedInsertableStreams: false,
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require',
+        iceCandidatePoolSize: 10
+    };
+
+    // 初始化 PeerConnection
+    function initPC() {
+        if (pc) {
+            pc.close();
+        }
+
+        pc = new RTCPeerConnection(rtcConfig);
+        iceCandidates = [];
+
+        // 收集 ICE candidates
+        pc.onicecandidate = (e) => {
+            if (e.candidate && socket && socket.readyState === WebSocket.OPEN) {
+                log('发送 ICE candidate');
+                socket.send(JSON.stringify({
+                    type: 'candidate',
+                    candidate: e.candidate.candidate,
+                    sdpMid: e.candidate.sdpMid,
+                    sdpMLineIndex: e.candidate.sdpMLineIndex
+                }));
+            }
+        };
+
+        // 监听连接状态变化
+        pc.onconnectionstatechange = () => {
+            log(`WebRTC 连接状态: ${pc.connectionState}`);
+
+            if (pc.connectionState === 'connected') {
+                statusText.innerText = '✅ 连接成功！视频正在传输...（H.264 硬件编码）';
+                statusText.style.color = 'green';
+            } else if (pc.connectionState === 'connecting') {
+                statusText.innerText = '正在建立 WebRTC 连接...';
+                statusText.style.color = 'orange';
+            } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+                statusText.innerText = `连接失败: ${pc.connectionState}`;
+                statusText.style.color = 'red';
+            }
+        };
+
+        // 监听 ICE 连接状态
+        pc.oniceconnectionstatechange = () => {
+            log(`ICE 连接状态: ${pc.iceConnectionState}`);
+        };
+
+        log('PeerConnection 已初始化（支持 H.264 硬件编解码）');
+    }
+
+    // 连接 WebSocket
+    function connectWebSocket() {
+        const roomId = roomIdInput.value.trim();
+        if (!roomId) {
+            alert('请输入房间ID！');
+            return;
+        }
+
+        try {
+            socket = new WebSocket(WS_URL);
+
+            socket.onopen = () => {
+                log('✅ WebSocket 连接成功');
+                wsStatus.innerText = '已连接';
+                wsStatus.style.color = 'green';
+                isWebSocketConnected = true;
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                videoFile.disabled = false;
+                roomIdInput.disabled = true;
+
+                // 初始化 PeerConnection
+                initPC();
+
+                // 发送加入房间请求
+                const joinMsg = {
+                    type: 'join',
+                    roomId: roomId
+                };
+                socket.send(JSON.stringify(joinMsg));
+
+                currentRoomId = roomId;
+                statusText.innerText = `正在加入房间 ${roomId}...`;
+            };
+
+            socket.onmessage = async (event) => {
+                try {
+                    const msg = JSON.parse(event.data);
+                    log(`收到消息类型: ${msg.type}`);
+
+                    // 处理加入房间确认
+                    if (msg.type === 'joined') {
+                        mySessionId = msg.sessionId;
+                        sessionIdSpan.innerText = mySessionId;
+                        log(`✅ 已加入房间 ${msg.roomId}，会话ID: ${mySessionId}`);
+                        statusText.innerText = `已加入房间 ${msg.roomId}，请选择视频文件`;
+                        return;
+                    }
+
+                    // 处理对端离开
+                    if (msg.type === 'peerLeft') {
+                        log(`⚠️ 对端 ${msg.sessionId} 已离开房间`);
+                        statusText.innerText = '对端已离开，请等待新的接收端';
+
+                        // 关闭当前的 PeerConnection
+                        if (pc) {
+                            pc.close();
+                            pc = null;
+                            initPC();
+                        }
+                        return;
+                    }
+
+                    if (!pc) {
+                        initPC();
+                    }
+
+                    if (msg.type === 'offer') {
+                        // 收到接收端的拉流请求（Offer）
+                        log('收到拉流请求（Offer），正在处理...');
+
+                        if (!isVideoLoaded || !localStream) {
+                            throw new Error('请先选择视频文件');
+                        }
+
+                        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+                        log('✅ Remote Description 已设置');
+
+                        // 创建 Answer
+                        const answer = await pc.createAnswer();
+
+                        // 修改 SDP，优先使用 H.264 编解码器
+                        const modifiedAnswer = preferCodec(answer, 'H264');
+
+                        await pc.setLocalDescription(modifiedAnswer);
+                        log('✅ Answer 已创建（优先使用 H.264）');
+
+                        // 通过 WebSocket 发送 Answer
+                        const answerMsg = {
+                            ...modifiedAnswer,
+                            roomId: currentRoomId
+                        };
+                        socket.send(JSON.stringify(answerMsg));
+                        log('✅ Answer 已发送给接收端');
+
+                        statusText.innerText = 'Answer 已发送，等待连接建立...';
+
+                    } else if (msg.type === 'answer') {
+                        // 这种情况不应该发生，因为现在是接收端发起
+                        log('⚠️ 收到意外的 Answer 消息');
+
+                    } else if (msg.type === 'candidate') {
+                        // 收到 ICE candidate
+                        log('收到 ICE candidate');
+                        try {
+                            await pc.addIceCandidate(new RTCIceCandidate(msg));
+                        } catch (e) {
+                            log('添加 ICE candidate 失败: ' + e.message);
+                        }
+                    }
+                } catch (err) {
+                    log('处理消息错误: ' + err.message);
+                    console.error(err);
+                }
+            };
+
+            socket.onerror = (error) => {
+                log('❌ WebSocket 错误');
+                console.error('WebSocket error:', error);
+                wsStatus.innerText = '连接错误';
+                wsStatus.style.color = 'red';
+            };
+
+            socket.onclose = () => {
+                log('WebSocket 连接关闭');
+                wsStatus.innerText = '已断开';
+                wsStatus.style.color = '#888';
+                isWebSocketConnected = false;
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                videoFile.disabled = true;
+
+                if (pc) {
+                    pc.close();
+                    pc = null;
+                }
+
+                statusText.innerText = '连接已断开，请重新连接';
+            };
+
+        } catch (err) {
+            log('连接失败: ' + err.message);
+            wsStatus.innerText = '连接失败';
+            wsStatus.style.color = 'red';
+        }
+    }
+
+    // 断开连接
+    function disconnect() {
+        // 发送离开房间消息
+        if (socket && currentRoomId) {
+            const leaveMsg = {
+                type: 'leave',
+                roomId: currentRoomId
+            };
+            socket.send(JSON.stringify(leaveMsg));
+        }
+
+        if (socket) {
+            socket.close();
+        }
+        if (pc) {
+            pc.close();
+            pc = null;
+        }
+        localVideo.src = '';
+        videoFile.value = '';
+        isVideoLoaded = false;
+        currentRoomId = null;
+        mySessionId = null;
+        sessionIdSpan.innerText = '-';
+        wsStatus.innerText = '已断开';
+        wsStatus.style.color = '#888';
+        statusText.innerText = '已断开连接';
+        roomIdInput.disabled = false;
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        videoFile.disabled = true;
+    }
+
+    // 监听用户选择本地视频文件
+    videoFile.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        if (!isWebSocketConnected) {
+            alert('请先连接信令服务器！');
+            return;
+        }
+
+        try {
+            statusText.innerText = "正在加载视频...";
+            log('正在加载视频文件...');
+
+            // 将本地视频文件转为 URL 并在 video 标签播放
+            localVideo.src = URL.createObjectURL(file);
+
+            // 等待视频元数据加载完成
+            await new Promise((resolve, reject) => {
+                localVideo.onloadedmetadata = resolve;
+                localVideo.onerror = reject;
+                setTimeout(reject, 10000);
+            });
+
+            await localVideo.play();
+            log('视频已播放');
+            statusText.innerText = `视频已加载，等待接收端拉流请求...（房间: ${currentRoomId}）`;
+            isVideoLoaded = true;
+
+            // 等待一小段时间确保轨道完全初始化
+            await new Promise(resolve => setTimeout(resolve, 500));
+
+            // 捕获 video 标签的音视频轨道
+            localStream = localVideo.captureStream ? localVideo.captureStream() : localVideo.mozCaptureStream();
+            log(`捕获到 ${localStream.getTracks().length} 个轨道`);
+
+            // 把捕获到的音视频轨道添加到 WebRTC 连接中（如果PC已初始化）
+            if (pc) {
+                localStream.getTracks().forEach(track => {
+                    pc.addTrack(track, localStream);
+                    log(`已添加轨道: ${track.kind}`);
+                });
+            }
+
+            // 检查轨道情况
+            const audioTracks = localStream.getAudioTracks();
+            const videoTracks = localStream.getVideoTracks();
+
+            if (audioTracks.length === 0) {
+                log('⚠️ 未捕获到音频轨道，仅传输视频');
+            } else {
+                log('✅ 已捕获到音频轨道');
+            }
+
+            log(`✅ 视频已准备就绪，等待接收端发起拉流请求（房间: ${currentRoomId}，H.264 硬件编码）`);
+
+        } catch (err) {
+            console.error('处理视频失败:', err);
+            statusText.innerText = "处理视频失败: " + err.message;
+            statusText.style.color = 'red';
+            log('❌ 处理视频失败: ' + err.message);
+        }
+    });
+
+    // 绑定事件
+    connectBtn.addEventListener('click', connectWebSocket);
+    disconnectBtn.addEventListener('click', disconnect);
+
+    // 页面加载提示
+    window.addEventListener('load', () => {
+        log('页面已加载，请点击"连接信令服务器"开始');
+
+        if (WS_URL.includes('localhost')) {
+            log('⚠️ 提示: 如需从其他设备访问，请修改 WS_URL 为电脑的局域网 IP');
+        }
+    });
+
+    /**
+     * 修改 SDP，优先使用指定的编解码器
+     * @param {RTCSessionDescriptionInit} sdp
+     * @param {string} codec - 编解码器名称 ('H264', 'VP8', 'VP9')
+     */
+    function preferCodec(sdp, codec) {
+        const lines = sdp.sdp.split('\r\n');
+        const newLines = [];
+        let mLineIndex = -1;
+        let payloadTypes = [];
+
+        // 查找 m=video 行和对应的 RTP map
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+
+            if (line.startsWith('m=video')) {
+                mLineIndex = i;
+                newLines.push(line);
+
+                // 提取所有视频 payload types
+                const parts = line.split(' ');
+                payloadTypes = parts.slice(3);
+                continue;
+            }
+
+            if (mLineIndex !== -1 && line.startsWith('a=rtpmap:')) {
+                const rtpmap = line.substring(9);
+                const pt = rtpmap.split(' ')[0];
+                const codecName = rtpmap.split(' ')[1].toUpperCase();
+
+                // 记录编解码器信息
+                if (codecName.includes(codec.toUpperCase())) {
+                    log(`✅ 找到 ${codec} 编解码器: ${rtpmap}`);
+                }
+            }
+
+            newLines.push(line);
+        }
+
+        // 重新排序 m=video 行的 payload types，将 H264 放在前面
+        if (mLineIndex !== -1) {
+            const reorderedPayloadTypes = [];
+            const h264Types = [];
+            const otherTypes = [];
+
+            // 遍历原始 payload types，分类
+            for (const pt of payloadTypes) {
+                const rtpmapLine = newLines.find(l => l.startsWith(`a=rtpmap:${pt} `));
+                if (rtpmapLine) {
+                    const codecName = rtpmapLine.split(' ')[1].toUpperCase();
+                    if (codecName.includes(codec.toUpperCase())) {
+                        h264Types.push(pt);
+                    } else {
+                        otherTypes.push(pt);
+                    }
+                } else {
+                    otherTypes.push(pt);
+                }
+            }
+
+            // 优先放置目标编解码器
+            reorderedPayloadTypes.push(...h264Types, ...otherTypes);
+
+            // 更新 m=video 行
+            const mLineParts = newLines[mLineIndex].split(' ');
+            newLines[mLineIndex] = `${mLineParts[0]} ${mLineParts[1]} ${mLineParts[2]} ${reorderedPayloadTypes.join(' ')}`;
+
+            log(`✅ SDP 已修改，优先使用 ${codec} 编解码器`);
+        }
+
+        return {
+            type: sdp.type,
+            sdp: newLines.join('\r\n')
+        };
+    }
+</script>
+</body>
+</html>
