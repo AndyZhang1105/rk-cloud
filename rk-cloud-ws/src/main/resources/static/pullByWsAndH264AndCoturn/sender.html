@@ -83,7 +83,7 @@
 </div>
 
 <script>
-    const WS_URL = 'ws://localhost:8080/signaling';
+    const WS_URL = 'ws://39.108.49.181:8080/signaling';
 
     const localVideo = document.getElementById('localVideo');
     const statusText = document.getElementById('status');
@@ -123,12 +123,12 @@
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
             {
-                urls: 'turn:39.108.49.181:3478',
+                urls: 'turn:39.108.49.181:9478',
                 username: 'user123',
                 credential: 'pass456'
             },
             {
-                urls: 'turn:39.108.49.181:5349',
+                urls: 'turn:39.108.49.181:9349',
                 username: 'user123',
                 credential: 'pass456',
                 transport: 'tcp'
